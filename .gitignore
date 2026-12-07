@@ -1,0 +1,16 @@
+.env
+backend/target/
+*.jar
+*.log
+*.pid
+__pycache__/
+backups/
+*.tar.gz
+*.key
+*.pem
+# Never commit runtime state or credentials
+grafana/data/
+grafana/*.db
+*.sqlite
+*.session
+tokens/

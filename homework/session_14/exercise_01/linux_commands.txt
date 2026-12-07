@@ -1,0 +1,170 @@
+SESSION 14 / EXERCISE 01 — COMMANDS ACTUALLY EXECUTED
+Chronological order. No passwords, tokens or private keys are recorded.
+======================================================================
+
+--- PHYSICAL openSUSE HOST: preflight / discovery ---
+date -Is
+cat /etc/os-release | head -5
+ls -la /home/white_ember/DevOps-Lab/
+ls -la /home/white_ember/DevOps-Lab/md05_ss13_bai_04/
+cat ~/.ssh/config
+gh auth status
+git config --global user.name
+git config --global user.email
+virsh -c qemu:///system list --all
+virsh -c qemu:///system dominfo rikkei-staging
+virsh -c qemu:///system domifaddr rikkei-staging
+ping -c2 -W2 192.168.122.187
+ss -ltnp | grep -E ':(3000|9090)\b'
+pgrep -af 'ssh.*-L'
+for b in chromium google-chrome firefox; do command -v $b || true; done
+command -v grim; command -v hyprctl
+gh repo view ng-trng-phcc/md05_ss14_bai_01
+git ls-remote git@github.com:ng-trng-phcc/md05_ss14_bai_01.git
+for d in /home/white_ember/DevOps-Lab/md05_ss13_bai_0{1,2,3,4}; do git -C "$d" rev-parse HEAD; done
+
+--- PHYSICAL HOST: start VM (reuse, do not recreate) ---
+virsh -c qemu:///system start rikkei-staging
+for i in $(seq 1 30); do virsh -c qemu:///system domifaddr rikkei-staging | awk '/ipv4/{print $NF; exit}'; sleep 2; done
+
+--- PHYSICAL HOST: copy previous source into new workspace ---
+SRC=/home/white_ember/DevOps-Lab/md05_ss13_bai_04
+DST=/home/white_ember/DevOps-Lab/md05_ss14_bai_01
+mkdir -p "$DST"
+cp -r "$SRC/backend" "$DST/backend"
+rm -rf "$DST/backend/target"
+cp "$SRC/prometheus.yml" "$SRC/docker-compose.migration.yml" "$SRC/.gitignore" "$DST/"
+mkdir -p "$DST/grafana/provisioning-example/datasources" "$DST/docs" \
+         "$DST/scripts" "$DST/homework/session_14/exercise_01"
+
+--- UBUNTU GUEST: baseline discovery (ssh rikkei-deploy) ---
+whoami; hostname; date -Is
+free -h; df -h / /var/lib/docker; nproc
+ls -la /home/deploy/
+ls -la /home/deploy/ss13-bai-04/
+docker --version; docker compose version
+docker ps -a --format 'table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
+docker volume ls
+docker network ls
+ss -ltnp | grep -E ':(3000|9090|9100|8080)\b'
+docker images --format 'table {{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.Digest}}'
+docker inspect ss13-compose-monitoring-prometheus-1 --format '{{json .Mounts}}'
+docker inspect ss13-node-exporter --format '{{json .HostConfig.NetworkMode}} {{json .HostConfig.PortBindings}}'
+curl -fsS http://127.0.0.1:9090/api/v1/targets
+curl -fsSG http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=up{job="backend"}'
+curl -fsSG http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=up{job="node"}'
+curl -fsSG http://127.0.0.1:9090/api/v1/query_range \
+  --data-urlencode 'query=up{job="backend"}' \
+  --data-urlencode 'start=2026-12-01T00:00:00Z' \
+  --data-urlencode 'end=2026-12-07T00:00:00Z' --data-urlencode 'step=1d'
+
+--- UBUNTU GUEST: firewall / SSH baseline (ssh rikkei-staging, sudo -n) ---
+sudo -n ufw status verbose
+sudo -n cat /etc/ufw/after.rules
+grep -riE '^\s*(PermitRootLogin|PasswordAuthentication|PubkeyAuthentication)' \
+  /etc/ssh/sshd_config /etc/ssh/sshd_config.d/
+
+--- UBUNTU GUEST: image retrieval ---
+docker pull grafana/grafana:13.3.2
+docker image inspect grafana/grafana:13.3.2 --format 'ID={{.Id}}'
+docker image inspect grafana/grafana:13.3.2 --format 'DIGEST={{index .RepoDigests 0}}'
+docker exec ss13-compose-monitoring-grafana-1 grafana --version
+
+--- UBUNTU GUEST: backup and Compose extension ---
+cd /home/deploy/ss13-bai-04
+TS=$(date -u +%Y%m%dT%H%M%SZ)
+cp -p docker-compose.yml "backups/docker-compose.yml.before-grafana-$TS"
+cp -p docker-compose.migration.yml "backups/docker-compose.migration.yml.before-grafana-$TS"
+grep -q '^GRAFANA_VERSION=' .env || printf 'GRAFANA_VERSION=13.3.2\n' >> .env
+scp /home/white_ember/DevOps-Lab/md05_ss14_bai_01/docker-compose.yml \
+    rikkei-deploy:/home/deploy/ss13-bai-04/docker-compose.yml
+docker compose -p ss13-compose-monitoring -f docker-compose.yml \
+  -f docker-compose.migration.yml config -q
+
+--- UBUNTU GUEST: deploy only Grafana ---
+docker compose -p ss13-compose-monitoring -f docker-compose.yml \
+  -f docker-compose.migration.yml up -d --no-deps grafana
+docker compose -p ss13-compose-monitoring -f docker-compose.yml \
+  -f docker-compose.migration.yml ps
+docker compose -p ss13-compose-monitoring -f docker-compose.yml \
+  -f docker-compose.migration.yml logs --tail=100 grafana
+curl -fsS http://127.0.0.1:3000/api/health
+docker inspect ss13-compose-monitoring-grafana-1 --format '{{json .Mounts}}'
+
+--- PHYSICAL HOST: SSH tunnels for loopback access ---
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+  -L 127.0.0.1:3000:127.0.0.1:3000 rikkei-deploy
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+  -L 127.0.0.1:9090:127.0.0.1:9090 rikkei-deploy
+ss -ltnp | grep -E ':(3000|9090)\b'
+curl -fsS http://localhost:3000/api/health
+curl -fsS http://localhost:9090/-/ready
+
+--- PHYSICAL HOST: GUI / browser automation ---
+hyprctl dispatch 'hl.dsp.focus({ workspace = 8 })'
+google-chrome --remote-debugging-port=9222 \
+  --user-data-dir=/tmp/opencode/ss14/chrome-profile \
+  --no-first-run --no-default-browser-check http://localhost:3000
+agent-browser session id --scope worktree --prefix ss14-grafana
+agent-browser --session <session> connect 9222
+agent-browser --session <session> snapshot -i
+# GUI: login admin, user typed new password interactively at the change-password screen
+# GUI: Connections -> Add new connection -> Prometheus -> Add new data source
+# GUI: Edit title -> Prometheus; URL http://localhost:9090 -> Save & test (failed, documented)
+# GUI: URL http://prometheus:9090 -> Save & test -> "Successfully queried the Prometheus API."
+# GUI: Explore -> Code editor -> run the four PromQL queries
+grim -o eDP-1 homework/session_14/exercise_01/03_grafana_login.png
+grim -o eDP-1 homework/session_14/exercise_01/09_localhost_connection_failure.png
+grim -g '0,48 1000x900' -s 1 homework/session_14/exercise_01/04_prometheus_datasource.png
+grim -g '0,48 1000x900' -s 1 homework/session_14/exercise_01/05_datasource_connection_success.png
+grim -o eDP-1 homework/session_14/exercise_01/06_grafana_explore_metrics.png
+grim -o eDP-1 homework/session_14/exercise_01/07_docker_network_verification.png
+grim -o eDP-1 homework/session_14/exercise_01/08_grafana_persistence.png
+code --new-window /home/white_ember/DevOps-Lab/md05_ss14_bai_01/docker-compose.yml
+grim -o eDP-1 homework/session_14/exercise_01/01_grafana_compose.png
+kitty --title SS14-Compose --hold bash -lc "ssh rikkei-deploy 'docker compose ps'"
+grim -o eDP-1 homework/session_14/exercise_01/02_monitoring_stack_running.png
+sha256sum homework/session_14/exercise_01/*.png > \
+  homework/session_14/exercise_01/SHA256SUMS
+
+--- INSIDE DOCKER CONTAINERS: internal DNS / connectivity ---
+docker exec ss13-compose-monitoring-grafana-1 sh -c 'cat /etc/resolv.conf'
+docker exec ss13-compose-monitoring-grafana-1 sh -c 'getent hosts prometheus'
+docker exec ss13-compose-monitoring-grafana-1 sh -c 'wget -qO- http://prometheus:9090/-/ready'
+docker exec ss13-compose-monitoring-grafana-1 sh -c \
+  'wget -qO- "http://prometheus:9090/api/v1/query?query=up"'
+
+--- UBUNTU GUEST: persistence verification ---
+cd /home/deploy/ss13-bai-04
+docker ps --format '{{.Names}} {{.ID}}' | sort
+docker compose -p ss13-compose-monitoring -f docker-compose.yml \
+  -f docker-compose.migration.yml restart grafana
+for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3000/api/health && break; sleep 1; done
+docker ps --format '{{.Names}} {{.ID}}' | sort
+curl -fsS http://127.0.0.1:9090/api/v1/targets
+curl -fsSG http://127.0.0.1:9090/api/v1/query_range \
+  --data-urlencode 'query=up{job="backend"}' \
+  --data-urlencode 'start=2026-12-01T00:00:00Z' \
+  --data-urlencode 'end=2026-12-07T00:00:00Z' --data-urlencode 'step=1d'
+docker inspect ss13-compose-monitoring-grafana-1 --format '{{(index .Mounts 0).Name}}'
+
+--- PHYSICAL HOST: security / regression verification ---
+for p in 3000 9090 8080 9100; do
+  curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 \
+    "http://192.168.122.187:$p/"; echo " port $p"
+done
+ssh rikkei-deploy 'curl -s -o /dev/null -w "%{http_code}\n" \
+  http://127.0.0.1:3000/api/datasources'
+ssh rikkei-deploy 'docker exec ss13-compose-monitoring-grafana-1 env | \
+  grep -E "^GF_(AUTH_ANONYMOUS_ENABLED|USERS_ALLOW_SIGN_UP)="'
+ssh rikkei-deploy 'docker port ss13-compose-monitoring-grafana-1; \
+  docker inspect ss13-node-exporter --format "{{json .HostConfig.PortBindings}}"'
+ssh rikkei-staging 'sudo -n ufw status verbose'
+
+--- GITHUB SUBMISSION (see repository state below) ---
+git init; git add .; git commit -m '07-12-26 | md05_ss14_bài_01'
+git remote add origin git@github.com:ng-trng-phcc/md05_ss14_bai_01.git
+git push -u origin main
+gh release create ss14-bai-01 --title \
+  'Session 14 - Exercise 01 - Grafana and Prometheus Integration' \
+  --verify-tag <assets>

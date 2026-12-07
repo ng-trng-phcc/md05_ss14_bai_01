@@ -1,0 +1,18 @@
+# Reproducible example only. This file is NOT mounted into the live Grafana
+# container: the live data source was created through the Grafana GUI as
+# required by the assignment. Mounting it on the live instance would create a
+# duplicate/conflicting data source.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+    jsonData:
+      httpMethod: POST
+      prometheusType: Prometheus
+      timeInterval: 15s
